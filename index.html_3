@@ -182,19 +182,10 @@
     </div>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script>
-    var SUPABASE_URL = 'https://vonuqxsudjdwmglqusjs.supabase.co';
-    var SUPABASE_ANON_KEY = 'sb_publishable_HhncxkJiThXN9C1SQEOjVg_d8iCU4_R';
-    var STATE_ROW_ID = 'onbit_youth_main_v1';
+    var SHARE_ROOM_KEY = 'onbit_youth_shared_room_v1';
     var LOCAL_KEY = 'onbit_youth_local_state_v1';
-
-    var supabaseClient = null;
-    try {
-      if (window.supabase && window.supabase.createClient) {
-        supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-      }
-    } catch (e) {}
+    var CLOUD_STORE_URL = 'https://kvdb.io/A2x9mK7pQ4nR8vL3wZ6yB1/' + SHARE_ROOM_KEY;
 
     var DEFAULT_STATE = {
       members: [
@@ -289,39 +280,21 @@
       }
     }
 
-    function initCloudRowIfMissing() {
-      return fetch(SUPABASE_URL + '/rest/v1/onbit_state?on_conflict=id', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: 'Bearer ' + SUPABASE_ANON_KEY,
-          Prefer: 'resolution=ignore-duplicates,return=minimal'
-        },
-        body: JSON.stringify([{ id: STATE_ROW_ID, data: state, updated_at: new Date().toISOString() }])
-      });
-    }
-
     function pullFromCloud(silent) {
       if (isPushing) return Promise.resolve();
-      return fetch(SUPABASE_URL + '/rest/v1/onbit_state?id=eq.' + encodeURIComponent(STATE_ROW_ID) + '&select=data,updated_at&_t=' + Date.now(), {
-        cache: 'no-store',
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: 'Bearer ' + SUPABASE_ANON_KEY
-        }
+      return fetch(CLOUD_STORE_URL + '?_t=' + Date.now(), {
+        cache: 'no-store'
       })
       .then(function(res) {
+        if (res.status === 404) {
+          return pushToCloud(false);
+        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
       })
-      .then(function(rows) {
-        if (Array.isArray(rows) && rows.length > 0 && rows[0].data) {
-          applyRemoteData(rows[0].data, !silent);
-        } else {
-          return initCloudRowIfMissing().then(function() {
-            setSyncStatus('☁️ 실시간 동기화됨', false);
-          });
+      .then(function(data) {
+        if (data && typeof data === 'object') {
+          applyRemoteData(data, !silent);
         }
       })
       .catch(function() {
@@ -331,18 +304,16 @@
 
     function pushToCloud(showAlert) {
       saveLocalState();
-      lastSyncedJson = JSON.stringify(state);
+      var payloadStr = JSON.stringify(state);
+      lastSyncedJson = payloadStr;
       isPushing = true;
       setSyncStatus('🔄 저장 및 공유 중...', false);
-      return fetch(SUPABASE_URL + '/rest/v1/onbit_state?on_conflict=id', {
+      return fetch(CLOUD_STORE_URL, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: 'Bearer ' + SUPABASE_ANON_KEY,
-          Prefer: 'resolution=merge-duplicates,return=minimal'
+          'Content-Type': 'application/json'
         },
-        body: JSON.stringify([{ id: STATE_ROW_ID, data: state, updated_at: new Date().toISOString() }])
+        body: payloadStr
       })
       .then(function(res) {
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -356,32 +327,6 @@
       .finally(function() {
         isPushing = false;
       });
-    }
-
-    function setupRealtimeSync() {
-      if (!supabaseClient) return;
-      try {
-        supabaseClient
-          .channel('onbit_state_sync_channel')
-          .on(
-            'postgres_changes',
-            {
-              event: '*',
-              schema: 'public',
-              table: 'onbit_state',
-              filter: 'id=eq.' + STATE_ROW_ID
-            },
-            function(payload) {
-              if (isPushing) return;
-              if (payload && payload.new && payload.new.data) {
-                applyRemoteData(payload.new.data, false);
-              } else {
-                pullFromCloud(true);
-              }
-            }
-          )
-          .subscribe();
-      } catch (e) {}
     }
 
     function syncNow() {
@@ -534,109 +479,4 @@
         '<section class="home-hero"><h1 class="home-logo handwriting">ON:BIT</h1><div class="home-subtitle">온빛 청년부 다이어리 ✨</div></section>' +
         '<section class="menu-grid">' +
           '<button class="menu-tile tile-attendance" onclick="navigateTo(\'attendance\')"><span class="tile-icon">📋</span><span class="tile-title">출석부</span><span class="tile-desc">오늘 출석 ' + presentCount + '/' + totalCount + '명</span></button>' +
-          '<button class="menu-tile tile-birthday" onclick="navigateTo(\'birthday\')"><span class="tile-icon">🎂</span><span class="tile-title">생일파티</span><span class="tile-desc">' + Number(selectedMonth) + '월 생일자 확인</span></button>' +
-          '<button class="menu-tile tile-journal" onclick="navigateTo(\'journal\')"><span class="tile-icon">📖</span><span class="tile-title">예배일지</span><span class="tile-desc">인도·기도·찬양·말씀 기록</span></button>' +
-          '<button class="menu-tile tile-bulletin" onclick="navigateTo(\'bulletin\')"><span class="tile-icon">📰</span><span class="tile-title">주보보관함</span><span class="tile-desc">주보 사진 & 공지 (' + state.bulletins.length + '건)</span></button>' +
-        '</section>'
-      );
-    }
-
-    function renderAttendance() {
-      var presentCount = state.members.filter(function(m) { return m.attendance === 'present'; }).length;
-      var totalCount = state.members.length;
-      var listHtml = state.members.length === 0 ? '<div class="empty-note">등록된 청년이 없습니다.</div>'
-        : state.members.map(function(m) {
-            return '<div class="member-item"><div><div class="member-name">' + m.name + ' <span style="font-size:12px;color:var(--accent-lavender);">· ' + m.group + '</span></div><div class="member-meta">생일 ' + m.birthday + '</div></div>' +
-              '<div class="chip-group">' +
-              '<button class="btn btn-sm ' + (m.attendance === 'present' ? 'btn-mint' : 'btn-soft') + '" onclick="setAttendance(\'' + m.id + '\',\'present\')">출석</button>' +
-              '<button class="btn btn-sm ' + (m.attendance === 'absent' ? 'btn-pink' : 'btn-soft') + '" onclick="setAttendance(\'' + m.id + '\',\'absent\')">결석</button>' +
-              '<button class="btn btn-sm btn-soft" onclick="openEditMemberModal(\'' + m.id + '\')">수정</button>' +
-              '<button class="btn btn-sm btn-pink" onclick="deleteMember(\'' + m.id + '\')">삭제</button>' +
-              '</div></div>';
-          }).join('');
-      return (
-        '<div class="sub-header"><h2 class="sub-title">📋 출석부</h2></div>' +
-        '<section class="card"><div class="grid-2"><div class="stat-box"><div class="stat-label">출석 인원</div><div class="stat-value" style="color:#1A7670;">' + presentCount + '명</div></div><div class="stat-box"><div class="stat-label">전체 등록 청년</div><div class="stat-value">' + totalCount + '명</div></div></div></section>' +
-        '<section class="card"><h3 class="card-title">청년 명단 & 출석 체크</h3>' + listHtml + '</section>' +
-        '<section class="card"><h3 class="card-title">새 청년 추가</h3><form onsubmit="addMember(event)"><input id="mName" class="input" placeholder="이름 (예: 홍길동)" required /><div class="grid-2"><input id="mGroup" class="input" placeholder="순/조 (예: 1순)" /><input id="mBirthday" class="input" placeholder="생일 MM-DD (예: 11-28)" /></div><button type="submit" class="btn btn-primary" style="width:100%;">청년 등록하기</button></form></section>'
-      );
-    }
-
-    function renderBirthday() {
-      var months = ['01','02','03','04','05','06','07','08','09','10','11','12'];
-      var filtered = state.members.filter(function(m) { return (m.birthday || '').indexOf(selectedMonth + '-') === 0; });
-      var options = months.map(function(mm) { return '<option value="' + mm + '"' + (mm === selectedMonth ? ' selected' : '') + '>' + Number(mm) + '월 생일자 보기</option>'; }).join('');
-      var items = filtered.length === 0 ? '<div class="empty-note">' + Number(selectedMonth) + '월 생일자가 아직 없어요.</div>'
-        : filtered.map(function(m) { return '<div class="member-item"><div><div class="member-name">🎉 ' + m.name + ' (' + m.group + ')</div><div class="member-meta">생일: ' + m.birthday + '</div></div><span class="btn btn-pink btn-sm" style="cursor:default;">축하해요</span></div>'; }).join('');
-      return '<div class="sub-header"><h2 class="sub-title">🎂 월별 생일파티</h2></div><section class="card"><label class="field-label">월 선택</label><select class="select" onchange="selectedMonth=this.value;render();">' + options + '</select>' + items + '</section>';
-    }
-
-    function renderJournal() {
-      var today = new Date().toISOString().slice(0, 10);
-      var listHtml = state.journals.length === 0 ? '<div class="empty-note">작성된 예배 일지가 없습니다.</div>'
-        : state.journals.map(function(j) {
-            return '<div class="log-entry"><div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">' + j.title + '</strong><span class="member-meta">' + j.date + '</span></div>' +
-              '<div class="journal-grid"><div><span class="journal-tag">인도</span> ' + (j.leader || '-') + '</div><div><span class="journal-tag">기도</span> ' + (j.prayer || '-') + '</div>' +
-              '<div class="journal-item-full"><span class="journal-tag">찬양</span> ' + (j.praise || '-') + '</div><div><span class="journal-tag">말씀</span> ' + (j.scripture || '-') + '</div><div><span class="journal-tag">설교</span> ' + (j.sermonTitle || '-') + '</div></div>' +
-              (j.note ? '<p style="margin:6px 0 0;font-size:13px;line-height:1.55;">' + j.note + '</p>' : '') + '</div>';
-          }).join('');
-      return (
-        '<div class="sub-header"><h2 class="sub-title">📖 예배일지</h2></div>' +
-        '<section class="card"><h3 class="card-title">새 예배 일지 작성</h3><form onsubmit="addJournal(event)">' +
-          '<div class="grid-2"><div><label class="field-label">예배 날짜</label><input id="jDate" class="input" type="date" value="' + today + '" /></div><div><label class="field-label">예배 구분</label><input id="jTitle" class="input" placeholder="예: 주일 청년부 예배" required /></div></div>' +
-          '<div class="grid-2"><div><label class="field-label">인도자</label><input id="jLeader" class="input" placeholder="인도자 이름" /></div><div><label class="field-label">기도자</label><input id="jPrayer" class="input" placeholder="대표기도자 이름" /></div></div>' +
-          '<label class="field-label">찬양 곡목</label><input id="jPraise" class="input" placeholder="예: 주님의 은혜 넘치네" />' +
-          '<div class="grid-2"><div><label class="field-label">성경 말씀 (본문)</label><input id="jScripture" class="input" placeholder="예: 요한복음 8:12" /></div><div><label class="field-label">설교 제목</label><input id="jSermonTitle" class="input" placeholder="설교 제목 입력" /></div></div>' +
-          '<label class="field-label">나눔 및 특이사항</label><textarea id="jNote" class="textarea" placeholder="말씀 요약, 기도제목, 특이사항을 적어주세요."></textarea>' +
-          '<button type="submit" class="btn btn-primary" style="width:100%;">예배 일지 저장하기</button></form></section>' +
-        '<section class="card"><h3 class="card-title">예배 일지 기록 (' + state.journals.length + '건)</h3>' + listHtml + '</section>'
-      );
-    }
-
-    function renderBulletin() {
-      var today = new Date().toISOString().slice(0, 10);
-      var listHtml = state.bulletins.length === 0 ? '<div class="empty-note">저장된 주보가 없습니다.</div>'
-        : state.bulletins.map(function(b) {
-            return '<div class="log-entry"><div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">📰 ' + b.title + '</strong><span class="member-meta">' + b.date + '</span></div>' +
-              (b.imageData ? '<img class="bulletin-img" src="' + b.imageData + '" alt="' + b.title + '" onclick="openImageModal(\'' + b.imageData + '\')" />' : '') +
-              '<p style="margin:8px 0 0;font-size:13px;line-height:1.5;">' + (b.summary || '공지 내용 없음') + '</p></div>';
-          }).join('');
-      return (
-        '<div class="sub-header"><h2 class="sub-title">📰 주보보관함</h2></div>' +
-        '<section class="card"><h3 class="card-title">새 주보 등록</h3><form onsubmit="addBulletin(event)">' +
-          '<label class="field-label">주보 제목</label><input id="bTitle" class="input" placeholder="예: 11월 5주차 온빛 주보" required />' +
-          '<label class="field-label">날짜</label><input id="bDate" class="input" type="date" value="' + today + '" />' +
-          '<label class="field-label">주보 이미지 첨부 (선택)</label><input id="bImageFile" class="input" type="file" accept="image/*" onchange="handleBulletinImageChange(event)" /><div id="bImagePreview" class="preview-box"></div>' +
-          '<label class="field-label">주요 공지 메모</label><textarea id="bSummary" class="textarea" placeholder="주요 공지, 행사 일정, 안내 메모를 적어주세요."></textarea>' +
-          '<button type="submit" class="btn btn-primary" style="width:100%;">주보 보관함에 저장</button></form></section>' +
-        '<section class="card"><h3 class="card-title">주보 보관함 (' + state.bulletins.length + '건)</h3>' + listHtml + '</section>'
-      );
-    }
-
-    function render() {
-      var container = document.getElementById('viewContainer');
-      if (currentView === 'home') container.innerHTML = renderHome();
-      else if (currentView === 'attendance') container.innerHTML = renderAttendance();
-      else if (currentView === 'birthday') container.innerHTML = renderBirthday();
-      else if (currentView === 'journal') container.innerHTML = renderJournal();
-      else container.innerHTML = renderBulletin();
-    }
-
-    render();
-    pullFromCloud(false);
-    setupRealtimeSync();
-
-    setInterval(function() {
-      if (!document.hidden && !isPushing) {
-        pullFromCloud(true);
-      }
-    }, 5000);
-
-    document.addEventListener('visibilitychange', function() {
-      if (!document.hidden) {
-        pullFromCloud(true);
-      }
-    });
-  </script>
-</body>
-</html>
+          '<button class
